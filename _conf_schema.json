@@ -1,0 +1,51 @@
+{
+  "source_users": {
+    "type": "list",
+    "description": "源用户 QQ 号",
+    "hint": "只转发这些用户私聊发送的图片。可填写多个 QQ 号。",
+    "default": []
+  },
+  "target_groups": {
+    "type": "list",
+    "description": "目标群号",
+    "hint": "图片会转发到这些群。可填写多个群号。",
+    "default": []
+  },
+  "private_only": {
+    "type": "bool",
+    "description": "仅私聊触发",
+    "hint": "开启后只处理源用户的私聊图片；关闭后群聊中的图片也会转发。",
+    "default": true
+  },
+  "stop_event": {
+    "type": "bool",
+    "description": "转发后阻止后续处理",
+    "hint": "开启后，命中转发的图片消息不会再交给 LLM 或其他插件处理，避免机器人额外回复。",
+    "default": true
+  },
+  "rotate_on_failure": {
+    "type": "bool",
+    "description": "发送失败时旋转重试",
+    "hint": "原图发送失败后，按顺序旋转图片并重新发送。",
+    "default": true
+  },
+  "rotate_angles": {
+    "type": "string",
+    "description": "旋转角度顺序",
+    "hint": "逗号分隔的角度，默认 90,180,270。",
+    "default": "90,180,270"
+  },
+  "image_format": {
+    "type": "string",
+    "description": "旋转后图片格式",
+    "hint": "旋转重试时使用的格式；GIF 动图会保留 GIF。",
+    "default": "JPEG",
+    "options": ["JPEG", "PNG"]
+  },
+  "jpeg_quality": {
+    "type": "int",
+    "description": "JPEG 质量",
+    "hint": "旋转后以 JPEG 发送时的质量，50-100，默认 90。",
+    "default": 90
+  }
+}

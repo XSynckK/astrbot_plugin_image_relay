@@ -1,0 +1,14 @@
+name: astrbot_plugin_image_relay
+display_name: 私聊图片转发
+desc: 接收指定用户私聊发送的图片并转发到指定群聊；发送失败时自动旋转图片重试
+version: v1.0.0
+author: XSynckK
+repo: https://github.com/XSynckK/astrbot_plugin_image_relay
+author_url: https://github.com/XSynckK
+category: 工具
+tags:
+  - 图片转发
+  - QQ
+astrbot_version: ">=4.25"
+support_platforms:
+  - aiocqhttp

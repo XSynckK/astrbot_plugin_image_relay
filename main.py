@@ -1,7 +1,8 @@
-"""私聊图片转发插件.
+"""私聊媒体转发插件.
 
-指定用户私聊发送图片时，将图片转发到指定群聊。原图发送失败时，
-自动按配置角度旋转图片后重试。仅面向 aiocqhttp（OneBot v11）平台。
+指定用户发送图片、视频或聊天记录时，转发到指定群聊。
+图片发送失败时自动旋转重试；视频发送失败时依次尝试文件服务和 base64。
+仅面向 aiocqhttp（OneBot v11）平台。
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 from astrbot.core import AstrBotConfig
-from astrbot.core.message.components import Image
+from astrbot.core.message.components import Forward, Image, Node, Nodes, Video
 
 DEFAULT_ANGLES = (90, 180, 270)
 
@@ -137,8 +138,8 @@ def rotate_image(
 @register(
     "astrbot_plugin_image_relay",
     "QQbot",
-    "接收指定用户私聊图片并转发到指定群聊，发送失败时自动旋转重试",
-    "1.0.0",
+    "此插件是为了防止大号被封使用小号来搬图、视频或聊天记录；支持将指定用户发送的图片、视频和聊天记录转发到指定群，图片发送失败时自动旋转重试",
+    "1.1.0",
 )
 class ImageRelayPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
@@ -146,6 +147,9 @@ class ImageRelayPlugin(Star):
         self.config = config
         self.source_users = _as_id_list(config.get("source_users", []))
         self.target_groups = _as_id_list(config.get("target_groups", []))
+        self.forward_images = bool(config.get("forward_images", True))
+        self.forward_videos = bool(config.get("forward_videos", True))
+        self.forward_chat_history = bool(config.get("forward_chat_history", False))
         self.private_only = bool(config.get("private_only", True))
         self.stop_event = bool(config.get("stop_event", True))
         self.rotate_on_failure = bool(config.get("rotate_on_failure", True))
@@ -160,6 +164,23 @@ class ImageRelayPlugin(Star):
         except (TypeError, ValueError):
             self.jpeg_quality = 90
 
+    @staticmethod
+    def _check_result(result: Any) -> None:
+        """检查 OneBot 调用结果，非成功状态抛出异常。"""
+        if isinstance(result, dict):
+            if result.get("status") == "failed":
+                raise RuntimeError(f"OneBot 返回失败: {result}")
+            retcode = result.get("retcode")
+            if retcode not in (None, 0):
+                raise RuntimeError(f"OneBot 返回 retcode={retcode}: {result}")
+
+    async def _send_payload(
+        self, bot: Any, group_id: str, payload: list[dict[str, Any]]
+    ) -> None:
+        """向目标群发送一条 OneBot 消息；非成功状态抛出异常。"""
+        result = await bot.send_group_msg(group_id=int(group_id), message=payload)
+        self._check_result(result)
+
     async def _send_image(
         self, bot: Any, group_id: str, image_bytes: bytes
     ) -> None:
@@ -168,13 +189,7 @@ class ImageRelayPlugin(Star):
         payload = [
             {"type": "image", "data": {"file": f"base64://{encoded}"}},
         ]
-        result = await bot.send_group_msg(group_id=int(group_id), message=payload)
-        if isinstance(result, dict):
-            if result.get("status") == "failed":
-                raise RuntimeError(f"OneBot 返回失败: {result}")
-            retcode = result.get("retcode")
-            if retcode not in (None, 0):
-                raise RuntimeError(f"OneBot 返回 retcode={retcode}: {result}")
+        await self._send_payload(bot, group_id, payload)
 
     async def _forward_to_group(
         self, bot: Any, group_id: str, data: bytes, image_index: int
@@ -221,8 +236,198 @@ class ImageRelayPlugin(Star):
             f"[image_relay] 第 {image_index} 张图片尝试 {self.rotate_angles} 后仍无法转发到群 {group_id}"
         )
 
+    async def _forward_video_to_group(
+        self, bot: Any, group_id: str, path: str, media_index: int
+    ) -> None:
+        """转发视频：优先使用 AstrBot 文件服务 URL，失败则回退到 base64。"""
+        errors: list[str] = []
+
+        try:
+            callback_video = Video.fromFileSystem(path)
+            url = await callback_video.register_to_file_service()
+            await self._send_payload(
+                bot, group_id, [{"type": "video", "data": {"file": url}}]
+            )
+            logger.info(
+                f"[image_relay] 第 {media_index} 个视频已转发到群 {group_id}（文件服务）"
+            )
+            return
+        except Exception as exc:
+            errors.append(f"文件服务: {exc}")
+            logger.warning(
+                f"[image_relay] 第 {media_index} 个视频通过文件服务发送到群 {group_id} 失败: {exc}"
+            )
+
+        try:
+            data = Path(path).read_bytes()
+            if not data:
+                raise ValueError("视频内容为空")
+            encoded = base64.b64encode(data).decode("ascii")
+            await self._send_payload(
+                bot,
+                group_id,
+                [{"type": "video", "data": {"file": f"base64://{encoded}"}}],
+            )
+            logger.info(
+                f"[image_relay] 第 {media_index} 个视频已转发到群 {group_id}（base64）"
+            )
+            return
+        except Exception as exc:
+            errors.append(f"base64: {exc}")
+            logger.warning(
+                f"[image_relay] 第 {media_index} 个视频通过 base64 发送到群 {group_id} 失败: {exc}"
+            )
+
+        logger.error(
+            f"[image_relay] 第 {media_index} 个视频转发到群 {group_id} 失败: {'; '.join(errors)}"
+        )
+
+    @staticmethod
+    def _normalize_nodes(raw_nodes: list[Any]) -> list[dict[str, Any]]:
+        """把 OneBot 返回的聊天记录节点转换为 send_group_forward_msg 节点。"""
+        nodes: list[dict[str, Any]] = []
+        for raw in raw_nodes:
+            if not isinstance(raw, dict):
+                continue
+            if raw.get("type") == "node" and isinstance(raw.get("data"), dict):
+                nodes.append(raw)
+                continue
+
+            data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+            sender = raw.get("sender") if isinstance(raw.get("sender"), dict) else {}
+            content = raw.get("message") if raw.get("message") is not None else raw.get("content")
+            if content is None:
+                content = data.get("content") if data.get("content") is not None else data.get("message")
+            if isinstance(content, str):
+                content = [{"type": "text", "data": {"text": content}}]
+            if not isinstance(content, list):
+                continue
+
+            user_id = (
+                sender.get("user_id")
+                or raw.get("user_id")
+                or data.get("user_id")
+                or data.get("uin")
+                or "0"
+            )
+            nickname = (
+                sender.get("nickname")
+                or raw.get("nickname")
+                or data.get("nickname")
+                or data.get("name")
+                or ""
+            )
+            nodes.append(
+                {
+                    "type": "node",
+                    "data": {
+                        "user_id": str(user_id),
+                        "nickname": str(nickname),
+                        "content": content,
+                    },
+                }
+            )
+        return nodes
+
+    @classmethod
+    def _extract_forward_nodes(cls, result: Any) -> list[dict[str, Any]]:
+        if isinstance(result, dict):
+            data = result.get("data")
+            if isinstance(data, dict):
+                result = data
+            elif isinstance(data, list):
+                result = data
+            if isinstance(result, dict):
+                for key in ("messages", "message"):
+                    value = result.get(key)
+                    if isinstance(value, list):
+                        return cls._normalize_nodes(value)
+            return []
+        if isinstance(result, list):
+            return cls._normalize_nodes(result)
+        return []
+
+    async def _fetch_forward_nodes(
+        self, bot: Any, forward: Forward
+    ) -> list[dict[str, Any]]:
+        """尝试通过 get_forward_msg 获取聊天记录内容，作为直接转发失败的兜底。"""
+        last_exc: Exception | None = None
+        forward_id = str(forward.id)
+        for key in ("id", "message_id"):
+            try:
+                result = await bot.call_action("get_forward_msg", **{key: forward_id})
+            except Exception as exc:
+                last_exc = exc
+                continue
+            nodes = self._extract_forward_nodes(result)
+            if nodes:
+                return nodes
+        if last_exc is not None:
+            raise last_exc
+        return []
+
+    async def _forward_chat_to_group(
+        self, bot: Any, group_id: str, component: Any, chat_index: int
+    ) -> None:
+        """转发 QQ 合并聊天记录；优先原样转发，失败时尝试拉取内容后重发。"""
+        try:
+            if isinstance(component, Forward):
+                await self._send_payload(
+                    bot,
+                    group_id,
+                    [{"type": "forward", "data": {"id": str(component.id)}}],
+                )
+                logger.info(
+                    f"[image_relay] 第 {chat_index} 条聊天记录已转发到群 {group_id}"
+                )
+                return
+            if isinstance(component, Node):
+                payload = await Nodes([component]).to_dict()
+            elif isinstance(component, Nodes):
+                payload = await component.to_dict()
+            else:
+                return
+            result = await bot.call_action(
+                "send_group_forward_msg",
+                group_id=int(group_id),
+                messages=payload["messages"],
+            )
+            self._check_result(result)
+            logger.info(
+                f"[image_relay] 第 {chat_index} 条聊天记录已转发到群 {group_id}"
+            )
+            return
+        except Exception as exc:
+            logger.warning(
+                f"[image_relay] 第 {chat_index} 条聊天记录直接转发到群 {group_id} 失败: {exc}"
+            )
+
+        if isinstance(component, Forward):
+            try:
+                messages = await self._fetch_forward_nodes(bot, component)
+                if not messages:
+                    raise RuntimeError("未获取到聊天记录内容")
+                result = await bot.call_action(
+                    "send_group_forward_msg",
+                    group_id=int(group_id),
+                    messages=messages,
+                )
+                self._check_result(result)
+                logger.info(
+                    f"[image_relay] 第 {chat_index} 条聊天记录已转发到群 {group_id}（重新拉取）"
+                )
+                return
+            except Exception as exc:
+                logger.error(
+                    f"[image_relay] 第 {chat_index} 条聊天记录重新拉取后转发到群 {group_id} 失败: {exc}"
+                )
+
+        logger.error(
+            f"[image_relay] 第 {chat_index} 条聊天记录无法转发到群 {group_id}"
+        )
+
     @filter.event_message_type(filter.EventMessageType.ALL)
-    async def on_private_image(self, event: AstrMessageEvent):
+    async def on_private_media(self, event: AstrMessageEvent):
         if event.get_platform_name() != "aiocqhttp":
             return
         sender_id = str(event.get_sender_id() or "").strip()
@@ -231,41 +436,71 @@ class ImageRelayPlugin(Star):
         if self.private_only and not event.is_private_chat():
             return
 
-        images = [
-            component
-            for component in event.get_messages()
-            if isinstance(component, Image)
-        ]
-        if not images:
+        components: list[tuple[str, Any]] = []
+        for component in event.get_messages():
+            if isinstance(component, Image) and self.forward_images:
+                components.append(("image", component))
+            elif isinstance(component, Video) and self.forward_videos:
+                components.append(("video", component))
+            elif (
+                isinstance(component, (Forward, Node, Nodes))
+                and self.forward_chat_history
+            ):
+                components.append(("chat", component))
+        if not components:
             return
 
         if self.stop_event:
             event.stop_event()
 
         if not self.target_groups:
-            logger.warning("[image_relay] 未配置目标群，无法转发图片")
+            logger.warning("[image_relay] 未配置目标群，无法转发")
             return
         bot = getattr(event, "bot", None)
         if bot is None:
             logger.error("[image_relay] 当前事件没有 OneBot 客户端，无法转发")
             return
 
-        for image_index, image in enumerate(images, 1):
-            try:
-                image_path = await image.convert_to_file_path()
-                data = Path(image_path).read_bytes()
-            except Exception as exc:
-                logger.error(
-                    f"[image_relay] 第 {image_index} 张图片读取失败，跳过: {exc}"
-                )
-                continue
-            if not data:
-                logger.warning(f"[image_relay] 第 {image_index} 张图片内容为空，跳过")
-                continue
-            for group_id in self.target_groups:
-                if not group_id.isdigit():
-                    logger.warning(
-                        f"[image_relay] 目标群号 {group_id!r} 不是数字，跳过"
+        valid_groups: list[str] = []
+        for group_id in self.target_groups:
+            if group_id.isdigit():
+                valid_groups.append(group_id)
+            else:
+                logger.warning(f"[image_relay] 目标群号 {group_id!r} 不是数字，跳过")
+        if not valid_groups:
+            return
+
+        for media_index, (kind, component) in enumerate(components, 1):
+            if kind == "image":
+                try:
+                    image_path = await component.convert_to_file_path()
+                    data = Path(image_path).read_bytes()
+                except Exception as exc:
+                    logger.error(
+                        f"[image_relay] 第 {media_index} 张图片读取失败，跳过: {exc}"
                     )
                     continue
-                await self._forward_to_group(bot, group_id, data, image_index)
+                if not data:
+                    logger.warning(f"[image_relay] 第 {media_index} 张图片内容为空，跳过")
+                    continue
+                for group_id in valid_groups:
+                    await self._forward_to_group(bot, group_id, data, media_index)
+
+            elif kind == "video":
+                try:
+                    video_path = await component.convert_to_file_path()
+                except Exception as exc:
+                    logger.error(
+                        f"[image_relay] 第 {media_index} 个视频读取失败，跳过: {exc}"
+                    )
+                    continue
+                for group_id in valid_groups:
+                    await self._forward_video_to_group(
+                        bot, group_id, video_path, media_index
+                    )
+
+            else:
+                for group_id in valid_groups:
+                    await self._forward_chat_to_group(
+                        bot, group_id, component, media_index
+                    )

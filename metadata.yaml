@@ -1,14 +1,17 @@
 name: astrbot_plugin_image_relay
-display_name: 私聊图片转发
-desc: 接收指定用户私聊发送的图片并转发到指定群聊；发送失败时自动旋转图片重试
-version: v1.0.0
+display_name: 小号媒体转发
+desc: 此插件是为了防止大号被封使用小号来搬图、视频或聊天记录；支持将指定用户发送的图片、视频和聊天记录转发到指定群，图片发送失败时自动旋转重试
+version: v1.1.0
 author: XSynckK
 repo: https://github.com/XSynckK/astrbot_plugin_image_relay
 author_url: https://github.com/XSynckK
 category: 工具
 tags:
   - 图片转发
+  - 视频转发
+  - 聊天记录转发
   - QQ
+  - 防封
 astrbot_version: ">=4.25"
 support_platforms:
   - aiocqhttp

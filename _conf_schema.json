@@ -2,31 +2,49 @@
   "source_users": {
     "type": "list",
     "description": "源用户 QQ 号",
-    "hint": "只转发这些用户私聊发送的图片。可填写多个 QQ 号。",
+    "hint": "只转发这些用户发送的图片、视频或聊天记录。可填写多个 QQ 号。",
     "default": []
   },
   "target_groups": {
     "type": "list",
     "description": "目标群号",
-    "hint": "图片会转发到这些群。可填写多个群号。",
+    "hint": "图片、视频和聊天记录会转发到这些群。可填写多个群号。",
     "default": []
+  },
+  "forward_images": {
+    "type": "bool",
+    "description": "转发图片",
+    "hint": "开启后转发源用户发送的图片；图片发送失败时可按下方角度旋转重试。",
+    "default": true
+  },
+  "forward_videos": {
+    "type": "bool",
+    "description": "转发视频",
+    "hint": "开启后转发源用户发送的视频到目标群（不做旋转处理）。",
+    "default": true
+  },
+  "forward_chat_history": {
+    "type": "bool",
+    "description": "转发聊天记录",
+    "hint": "开启后转发源用户发送的 QQ 合并转发聊天记录（不会被当作图片旋转）。",
+    "default": false
   },
   "private_only": {
     "type": "bool",
     "description": "仅私聊触发",
-    "hint": "开启后只处理源用户的私聊图片；关闭后群聊中的图片也会转发。",
+    "hint": "开启后只处理源用户的私聊消息；关闭后群聊中的图片、视频和聊天记录也会转发。",
     "default": true
   },
   "stop_event": {
     "type": "bool",
     "description": "转发后阻止后续处理",
-    "hint": "开启后，命中转发的图片消息不会再交给 LLM 或其他插件处理，避免机器人额外回复。",
+    "hint": "开启后，命中转发的图片、视频或聊天记录消息不会再交给 LLM 或其他插件处理，避免机器人额外回复。",
     "default": true
   },
   "rotate_on_failure": {
     "type": "bool",
     "description": "发送失败时旋转重试",
-    "hint": "原图发送失败后，按顺序旋转图片并重新发送。",
+    "hint": "仅对图片生效：原图发送失败后，按顺序旋转图片并重新发送；视频和聊天记录不做旋转。",
     "default": true
   },
   "rotate_angles": {
